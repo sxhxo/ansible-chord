@@ -1,0 +1,215 @@
+diff --git a/src/ansible_grid.c b/src/ansible_grid.c
+index 79931b9..9b7122c 100644
+--- a/src/ansible_grid.c
++++ b/src/ansible_grid.c
+@@ -19,10 +19,6 @@
+ #include "init_ansible.h"
+ 
+ 
+-#define L2 12
+-#define L1 8
+-#define L0 4
+-
+ #define GRID_KEY_HOLD_TIME 15
+ #define MAX_KEYS 256
+ #define MAX_HELD_KEYS 32
+@@ -174,6 +170,21 @@ void set_mode_grid() {
+ 		resume_es();
+ 		update_leds(3);
+ 		break;
++	case mGridChord:
++		// print_dbg("\r\n> mode grid chord");
++		app_event_handlers[kEventKey] = &handler_ChordKey;
++		app_event_handlers[kEventTr] = &handler_ChordTr;
++		app_event_handlers[kEventTrNormal] = &handler_ChordTrNormal;
++		app_event_handlers[kEventMonomeGridKey] = &handler_ChordGridKey;
++		app_event_handlers[kEventMonomeRefresh] = &handler_ChordRefresh;
++		clock = &clock_null;
++		clock_set(clock_period);
++		if (!leader_mode) init_i2c_follower(II_CHORD_ADDR);
++		process_ii = &ii_chord;
++		grid_refresh = &refresh_chord;
++		resume_chord();
++		update_leds(3);
++		break;
+ 	default:
+ 		break;
+ 	}
+@@ -209,6 +220,9 @@ void handler_GridFrontShort(s32 data) {
+ 			case mGridES:
+ 				grid_refresh = &refresh_es;
+ 				break;
++			case mGridChord:
++				grid_refresh = &refresh_chord;
++				break;
+ 			default:
+ 				break;
+ 		}
+@@ -237,6 +251,9 @@ void handler_GridFrontLong(s32 data) {
+ 			set_mode(mGridES);
+ 			break;
+ 		case mGridES:
++			set_mode(mGridChord);
++			break;
++		case mGridChord:
+ 			set_mode(mGridKria);
+ 			break;
+ 		default:
+@@ -299,6 +316,12 @@ void refresh_preset(void) {
+ 					if(e.glyph[i1] & (1<<i2))
+ 						monomeLedBuffer[i1*16+i2+8] = 9;
+ 			break;
++		case mGridChord:
++			for(i1=0;i1<8;i1++)
++				for(i2=0;i2<8;i2++)
++					if(ch.glyph[i1] & (1<<i2))
++						monomeLedBuffer[i1*16+i2+8] = 9;
++			break;
+ 		default: break;
+ 		}
+ 	}
+@@ -418,6 +441,15 @@ void grid_keytimer(void) {
+ 						grid_refresh = &refresh_es;
+ 						break;
+ 
++					case mGridChord:
++						flashc_memset8((void*)&(f.chord_state.preset), preset, 1, true);
++						flashc_memcpy((void *)&f.chord_state.ch[preset], &ch, sizeof(ch), true);
++						flashc_memcpy((void *)&f.scale, &scale_data, sizeof(scale_data), true);
++
++						preset_mode_exit();
++						grid_refresh = &refresh_chord;
++						break;
++
+ 					default:
+ 						break;
+ 					}
+diff --git a/src/ansible_grid.h b/src/ansible_grid.h
+index 6a769e5..68635df 100644
+--- a/src/ansible_grid.h
++++ b/src/ansible_grid.h
+@@ -1,5 +1,9 @@
+ #pragma once
+ 
++#define L2 12
++#define L1 8
++#define L0 4
++
+ #define R0 0
+ #define R1 16
+ #define R2 32
+@@ -11,6 +15,8 @@
+ 
+ #define GRID_PRESETS 8
+ 
++extern uint8_t preset;
++
+ #define KRIA_NUM_TRACKS 4
+ #define KRIA_NUM_PARAMS 7
+ #define KRIA_NUM_PATTERNS 16
+diff --git a/src/ansible_preset_docdef.c b/src/ansible_preset_docdef.c
+index 5528fdd..0d66e55 100644
+--- a/src/ansible_preset_docdef.c
++++ b/src/ansible_preset_docdef.c
+@@ -25,6 +25,7 @@ const char* ansible_mode_options[] = {
+ 	"mGridKria",
+ 	"mGridMP",
+ 	"mGridES",
++	"mGridChord",
+ 	"mMidiStandard",
+ 	"mMidiArp",
+ 	"mTT",
+diff --git a/src/config.mk b/src/config.mk
+index a8826ba..74bc631 100644
+--- a/src/config.mk
++++ b/src/config.mk
+@@ -66,6 +66,7 @@ TARGET = $(THIS).elf
+ CSRCS = \
+        ../src/main.c    \
+        ../src/ansible_grid.c    \
++       ../src/ansible_chord.c    \
+        ../src/ansible_arc.c    \
+        ../src/ansible_midi.c    \
+        ../src/ansible_tt.c    \
+diff --git a/src/main.c b/src/main.c
+index 86f02cd..d3e1d35 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -194,6 +194,7 @@ void set_mode(ansible_mode_t m) {
+ 	case mGridKria:
+ 	case mGridMP:
+ 	case mGridES:
++	case mGridChord:
+ 		set_mode_grid();
+ 		break;
+ 	case mArcLevels:
+@@ -674,6 +675,9 @@ void ii_follower_resume(void) {
+ 		case mGridES:
+ 			init_i2c_follower(ES);
+ 			break;
++		case mGridChord:
++			init_i2c_follower(II_CHORD_ADDR);
++			break;
+ 		case mMidiStandard:
+ 			init_i2c_follower(II_MID_ADDR);
+ 			break;
+@@ -708,6 +712,7 @@ void load_flash_state(void) {
+ 	init_kria();
+ 	init_mp();
+ 	init_es();
++	init_chord();
+ 	init_tt();
+ 
+ 	print_dbg("\r\ni2c addr: ");
+@@ -774,6 +779,7 @@ static ansible_mode_t ii_ansible_mode_for_cmd(uint8_t cmd) {
+ 	case 5:  return mMidiStandard;
+ 	case 6:  return mMidiArp;
+ 	case 7:  return mTT;
++	case 8:  return mGridChord;
+ 	default: return -1;
+ 	}
+ }
+@@ -788,6 +794,7 @@ static uint8_t ii_ansible_cmd_for_mode(ansible_mode_t mode) {
+ 	case mMidiStandard: return 5;
+ 	case mMidiArp:      return 6;
+ 	case mTT:           return 7;
++	case mGridChord:    return 8;
+ 	default:            return -1;
+ 	}
+ }
+@@ -823,6 +830,7 @@ int main(void)
+ 		default_kria();
+ 		default_mp();
+ 		default_es();
++		default_chord();
+ 		default_levels();
+ 		default_cycles();
+ 		default_midi_standard();
+diff --git a/src/main.h b/src/main.h
+index ae60123..3a9e28f 100644
+--- a/src/main.h
++++ b/src/main.h
+@@ -3,6 +3,7 @@
+ #include "timers.h"
+ 
+ #include "ansible_grid.h"
++#include "ansible_chord.h"
+ #include "ansible_arc.h"
+ #include "ansible_midi.h"
+ #include "ansible_tt.h"
+@@ -32,6 +33,7 @@ typedef enum {
+ 	mGridKria,
+ 	mGridMP,
+ 	mGridES,
++	mGridChord,
+ 	mMidiStandard,
+ 	mMidiArp,
+ 	mTT,
+@@ -72,6 +74,7 @@ typedef const struct {
+ 	tt_state_t tt_state;
+ 	uint8_t scale[16][8];
+ 	uint16_t tuning_table[4][120];
++	chord_state_t chord_state;
+ } nvram_data_t;
+ 
+ typedef struct {

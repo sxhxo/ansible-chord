@@ -1,0 +1,12 @@
+diff --git a/src/ii.h b/src/ii.h
+index 25ec405..bd91244 100644
+--- a/src/ii.h
++++ b/src/ii.h
+@@ -21,6 +21,7 @@
+ #define II_MP_ADDR          0x2A
+ #define II_LV_ADDR          0x2C
+ #define II_CY_ADDR          0x2E
++#define II_CHORD_ADDR       0x2F
+ 
+ #define MP                  0x30
+ #define ER301_1             0x31
